@@ -6,4 +6,6 @@
 
 A roguelike deckbuilder: draft cards, spend energy, block and burn through escalating foes across a run. Keyboard + mouse, offline.
 
+Entry for the make.fun bounty: [best-roguelike-deckbuilder-game-20261212-1600](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
+
 Entry for https://make.fun/competitions/best-roguelike-deckbuilder-game-20261212-1600 — MIT licensed.
