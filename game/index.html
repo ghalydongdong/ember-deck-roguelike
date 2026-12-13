@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ember Deck — a roguelike deckbuilder</title>
+<style>html,body{margin:0;height:100%;background:#0b0e17;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}#s{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}</style>
+</head><body>
+<canvas id="g" aria-label="Ember Deck: click a card or press 1 to 5 to play it, Space ends your turn, draft a card after each fight"></canvas>
+<p id="s" role="status" aria-live="polite"></p>
+<script>
+'use strict';
+const cv=document.getElementById('g'),ctx=cv.getContext('2d'),status=document.getElementById('s');
+const W=1024,H=680;let scale=1,ox=0,oy=0;
+function resize(){cv.width=innerWidth*devicePixelRatio;cv.height=innerHeight*devicePixelRatio;scale=Math.min(cv.width/W,cv.height/H);ox=(cv.width-W*scale)/2;oy=(cv.height-H*scale)/2;}
+addEventListener('resize',resize);resize();
+const params=new URLSearchParams(location.search);
+let seed=(parseInt(params.get('seed')||'11',10)||11)>>>0;
+function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=(rnd()*(i+1))|0;[a[i],a[j]]=[a[j],a[i]];}return a;}
+const pick=a=>a[(rnd()*a.length)|0];
+// ---------- cards & foes ----------
+const CARDS={
+ strike:{name:'Ember Strike',cost:1,type:'Attack',text:'Deal 6 damage.',icon:'⚔',col:'#e2603f',fn:()=>damage(6)},
+ heavy:{name:'Forge Blow',cost:2,type:'Attack',text:'Deal 13 damage.',icon:'🔨',col:'#c94f30',fn:()=>damage(13)},
+ twin:{name:'Twin Sparks',cost:1,type:'Attack',text:'Deal 3 damage twice.',icon:'✦',col:'#e8843f',fn:()=>{damage(3);damage(3);}},
+ guard:{name:'Ash Guard',cost:1,type:'Skill',text:'Gain 7 block.',icon:'🛡',col:'#4f7fc9',fn:()=>{block+=7;}},
+ wall:{name:'Obsidian Wall',cost:2,type:'Skill',text:'Gain 14 block.',icon:'🧱',col:'#3d5a9e',fn:()=>{block+=14;}},
+ kindle:{name:'Kindle',cost:0,type:'Skill',text:'Gain 1 energy, draw 1.',icon:'🔥',col:'#e8a33f',fn:()=>{energy++;drawCards(1);}},
+ focus:{name:'Stoke',cost:1,type:'Power',text:'+2 strength this fight.',icon:'💪',col:'#b04fc9',fn:()=>{str+=2;}},
+ expose:{name:'Expose',cost:1,type:'Skill',text:'Enemy takes +50% damage for 2 turns.',icon:'🎯',col:'#c94f8a',fn:()=>{foe.vuln=2;}},
+ mend:{name:'Warmth',cost:1,type:'Skill',text:'Heal 5 HP.',icon:'💚',col:'#4fc97a',fn:()=>{hp=Math.min(maxHp,hp+5);}},
+ drain:{name:'Siphon Flame',cost:2,type:'Attack',text:'Deal 8, heal 4.',icon:'🩸',col:'#a03a5a',fn:()=>{damage(8);hp=Math.min(maxHp,hp+4);}},
+ draw2:{name:'Updraft',cost:1,type:'Skill',text:'Draw 2 cards.',icon:'🌬',col:'#4fb8c9',fn:()=>drawCards(2)},
+ weaken:{name:'Dampen',cost:1,type:'Skill',text:'Enemy deals 40% less for 2 turns.',icon:'💧',col:'#4f8ac9',fn:()=>{foe.weak=2;}},
+};
+const FOES=[
+ {name:'Cinder Imp',icon:'👺',hp:26,atk:6},{name:'Ash Wraith',icon:'👻',hp:34,atk:8},
+ {name:'Slag Brute',icon:'👹',hp:48,atk:10},{name:'Ember Witch',icon:'🧙',hp:42,atk:11},
+ {name:'Magma Hound',icon:'🐺',hp:55,atk:12},{name:'Obsidian Golem',icon:'🗿',hp:72,atk:13},
+ {name:'Pyre Knight',icon:'♞',hp:80,atk:15},{name:'THE FURNACE HEART',icon:'🌋',hp:115,atk:17}];
+// ---------- run state ----------
+let screen='title',hp=60,maxHp=60,gold=0,fight=0,deck=[],drawPile=[],hand=[],discard=[];
+let energy=3,block=0,str=0,foe=null,reward=[],log=[],floats=[],turn=1,hover=-1;
+let audio=null;
+function beep(f,d=.08,type='sine',v=.05){try{audio=audio||new(window.AudioContext||window.webkitAudioContext)();const o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+d);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+d);}catch(e){}}
+function say(m){log.unshift(m);log=log.slice(0,4);status.textContent=m;}
+function float(x,y,text,col){floats.push({x,y,text,col,t:0});}
+function newRun(){hp=maxHp=60;gold=0;fight=0;
+  deck=['strike','strike','strike','strike','guard','guard','guard','kindle','twin','focus'];
+  startFight();}
+function startFight(){const base=FOES[Math.min(fight,FOES.length-1)];
+  foe={...base,maxHp:base.hp,vuln:0,weak:0,intent:base.atk};
+  drawPile=shuffle([...deck]);hand=[];discard=[];block=0;str=0;turn=1;screen='fight';
+  startTurn();say(base.name+' blocks the way! Fight '+(fight+1)+' of '+FOES.length+'.');}
+function drawCards(n){for(let i=0;i<n;i++){if(!drawPile.length){drawPile=shuffle(discard);discard=[];}
+  if(drawPile.length&&hand.length<8)hand.push(drawPile.pop());}}
+function startTurn(){energy=3;block=0;drawCards(5);}
+function damage(n){let d=n+str;if(foe.vuln>0)d=Math.round(d*1.5);foe.hp-=d;
+  float(720,210,'-'+d,'#ffb347');beep(180,.09,'sawtooth',.04);}
+function playCard(i){if(screen!=='fight'||i<0||i>=hand.length)return;
+  const id=hand[i],c=CARDS[id];
+  if(c.cost>energy){say('Not enough energy for '+c.name+'.');beep(110,.07,'square',.03);return;}
+  energy-=c.cost;hand.splice(i,1);discard.push(id);c.fn();beep(520,.07,'triangle',.05);
+  say('Played '+c.name+'.');
+  if(foe.hp<=0)winFight();}
+function winFight(){gold+=18+fight*6;fight++;beep(660,.18,'triangle',.07);
+  if(fight>=FOES.length){screen='won';say('The Furnace Heart cracks. You win the run!');return;}
+  const pool=Object.keys(CARDS);reward=shuffle([...pool]).slice(0,3);screen='reward';
+  say('Victory! Draft a card for your deck ('+deck.length+' cards).');}
+function endTurn(){if(screen!=='fight')return;discard.push(...hand);hand=[];
+  let d=foe.intent;if(foe.weak>0)d=Math.round(d*.6);
+  const through=Math.max(0,d-block);hp-=through;block=Math.max(0,block-d);
+  float(300,210,'-'+through,'#ff7a7a');beep(140,.12,'sawtooth',.05);
+  say(foe.name+' hits for '+d+(through<d?' ('+(d-through)+' blocked)':'')+'.');
+  if(foe.vuln>0)foe.vuln--;if(foe.weak>0)foe.weak--;
+  if(hp<=0){hp=0;screen='lost';say('Your ember fades on fight '+(fight+1)+'.');return;}
+  foe.intent=foe.atk+((rnd()*5)|0)-1;turn++;startTurn();}
+// ---------- input ----------
+function cardRect(i){const n=hand.length,w=150,gap=14,total=n*w+(n-1)*gap;
+  return{x:(W-total)/2+i*(w+gap),y:452,w,h:196};}
+function rewardRect(i){return{x:212+i*210,y:250,w:180,h:240};}
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();
+  if(k===' ')e.preventDefault();
+  if(screen==='title'||screen==='won'||screen==='lost'){if(k==='enter'||k===' ')newRun();return;}
+  if(screen==='reward'){const i=parseInt(k,10)-1;if(i>=0&&i<3)takeReward(i);return;}
+  if(k===' '||k==='e')endTurn();
+  const i=parseInt(k,10)-1;if(i>=0)playCard(i);});
+function takeReward(i){deck.push(reward[i]);say(CARDS[reward[i]].name+' added to your deck.');hp=Math.min(maxHp,hp+4);startFight();}
+cv.addEventListener('pointermove',e=>{const x=(e.clientX*devicePixelRatio-ox)/scale,y=(e.clientY*devicePixelRatio-oy)/scale;
+  hover=-1;for(let i=0;i<hand.length;i++){const r=cardRect(i);
+    if(x>=r.x&&x<=r.x+r.w&&y>=r.y-26&&y<=r.y+r.h)hover=i;}});
+cv.addEventListener('pointerdown',e=>{const x=(e.clientX*devicePixelRatio-ox)/scale,y=(e.clientY*devicePixelRatio-oy)/scale;
+  if(screen==='title'||screen==='won'||screen==='lost'){newRun();return;}
+  if(screen==='reward'){for(let i=0;i<3;i++){const r=rewardRect(i);
+    if(x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h)takeReward(i);}return;}
+  if(x>=856&&x<=988&&y>=352&&y<=404){endTurn();return;}
+  for(let i=0;i<hand.length;i++){const r=cardRect(i);
+    if(x>=r.x&&x<=r.x+r.w&&y>=r.y-26&&y<=r.y+r.h){playCard(i);return;}}});
+// ---------- drawing ----------
+function rr(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r);}
+function bar(x,y,w,h,frac,col,label){rr(x,y,w,h,h/2);ctx.fillStyle='#1a2138';ctx.fill();
+  if(frac>0){rr(x,y,Math.max(h,w*Math.min(1,frac)),h,h/2);ctx.fillStyle=col;ctx.fill();}
+  ctx.fillStyle='#fff';ctx.font='700 14px system-ui';ctx.textAlign='center';ctx.fillText(label,x+w/2,y+h-4);}
+function drawCard(x,y,w,h,id,hot,dim){const c=CARDS[id];
+  ctx.save();if(hot){ctx.shadowColor=c.col;ctx.shadowBlur=22;y-=22;}
+  rr(x,y,w,h,14);ctx.fillStyle=dim?'#232a42':'#f3e9d2';ctx.fill();
+  ctx.strokeStyle=c.col;ctx.lineWidth=4;ctx.stroke();ctx.restore();
+  rr(x+8,y+8,w-16,44,9);ctx.fillStyle=c.col;ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='800 '+(w>160?18:15)+'px system-ui';ctx.textAlign='center';
+  ctx.fillText(c.name,x+w/2+14,y+36);
+  ctx.font='44px system-ui';ctx.fillText(c.icon,x+w/2,y+104);
+  ctx.fillStyle=dim?'#8b96b5':'#3a3f55';ctx.font='600 14px system-ui';
+  wrap(c.text,x+w/2,y+132,w-24,18);
+  ctx.beginPath();ctx.arc(x+22,y+22,16,0,7);ctx.fillStyle='#ffb347';ctx.fill();
+  ctx.strokeStyle='#8a5a10';ctx.lineWidth=2;ctx.stroke();
+  ctx.fillStyle='#40260a';ctx.font='800 17px system-ui';ctx.fillText(c.cost,x+22,y+28);
+  ctx.fillStyle=dim?'#77829f':'#8a7a55';ctx.font='700 12px system-ui';
+  ctx.fillText(c.type.toUpperCase(),x+w/2,y+h-12);}
+function wrap(text,x,y,maxW,lh){const words=text.split(' ');let line='',yy=y;
+  for(const wd of words){if(ctx.measureText(line+wd).width>maxW){ctx.fillText(line,x,yy);line='';yy+=lh;}line+=wd+' ';}
+  ctx.fillText(line,x,yy);}
+function draw(now){ctx.setTransform(scale,0,0,scale,ox,oy);
+  const bg=ctx.createLinearGradient(0,0,0,H);bg.addColorStop(0,'#171126');bg.addColorStop(.6,'#0d1020');bg.addColorStop(1,'#1c0f14');
+  ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+  for(let i=0;i<80;i++){ctx.fillStyle='rgba(255,150,70,'+(0.06+((i*31)%10)/80)+')';
+    ctx.fillRect((i*167)%W,H-((i*89+now/28)%H),2.4,2.4);}
+  ctx.fillStyle='#ffd9a0';ctx.font='800 34px system-ui';ctx.textAlign='left';ctx.fillText('EMBER DECK',32,48);
+  ctx.fillStyle='#93a4c8';ctx.font='600 16px system-ui';
+  ctx.fillText('❤ '+hp+'/'+maxHp+'    🪙 '+gold+'    🂠 Deck '+deck.length+'    Fight '+Math.min(fight+1,FOES.length)+'/'+FOES.length+'    Turn '+turn,34,76);
+  // run map
+  for(let i=0;i<FOES.length;i++){const x=640+i*46;ctx.beginPath();ctx.arc(x,52,15,0,7);
+    ctx.fillStyle=i<fight?'#ffb347':i===fight?'#e2603f':'#26304f';ctx.fill();
+    ctx.strokeStyle='#5f7fc4';ctx.lineWidth=2;ctx.stroke();
+    ctx.font='14px system-ui';ctx.textAlign='center';ctx.fillText(i<fight?'✓':FOES[i].icon,x,57);
+    if(i<FOES.length-1){ctx.strokeStyle='#3d5a9e';ctx.beginPath();ctx.moveTo(x+15,52);ctx.lineTo(x+31,52);ctx.stroke();}}
+  if(screen==='title'||screen==='won'||screen==='lost'){
+    ctx.textAlign='center';ctx.font='90px system-ui';ctx.fillText(screen==='lost'?'🕯':screen==='won'?'🏆':'🔥',W/2,238);
+    ctx.fillStyle='#ffd9a0';ctx.font='800 54px system-ui';
+    ctx.fillText(screen==='title'?'EMBER DECK':screen==='won'?'RUN COMPLETE!':'YOUR EMBER FADES',W/2,318);
+    ctx.fillStyle='#c9d6f5';ctx.font='500 20px system-ui';
+    const lines=screen==='title'?['A roguelike deckbuilder. Draft cards, spend energy,','block the blow you can see coming, burn the rest.','8 fights. One Furnace Heart.','','Click or press Enter to start the run']
+      :screen==='won'?['You beat all '+FOES.length+' foes with '+hp+' HP and '+gold+' gold.','Final deck: '+deck.length+' cards. Click to run it again.']
+      :['You fell on fight '+(fight+1)+' of '+FOES.length+' with '+gold+' gold.','Click to start a new run — the deck resets, the lesson stays.'];
+    lines.forEach((l,i)=>ctx.fillText(l,W/2,362+i*30));return;}
+  // arena
+  ctx.fillStyle='rgba(255,140,60,.08)';ctx.beginPath();ctx.ellipse(512,392,430,54,0,0,7);ctx.fill();
+  // hero
+  ctx.font='96px system-ui';ctx.textAlign='center';ctx.fillText('🧝',300,330+Math.sin(now/420)*5);
+  ctx.fillStyle='#e8efff';ctx.font='700 18px system-ui';ctx.fillText('You'+(str?'  ·  +'+str+' STR':''),300,362);
+  bar(205,372,190,20,hp/maxHp,'#4fc97a',hp+' / '+maxHp+' HP');
+  if(block>0){ctx.fillStyle='#9fc2ff';ctx.font='700 16px system-ui';ctx.fillText('🛡 '+block+' block',300,418);}
+  // foe
+  const shake=floats.length?Math.sin(now/30)*3:0;
+  ctx.font='110px system-ui';ctx.fillText(foe.icon,724+shake,330+Math.cos(now/380)*5);
+  ctx.fillStyle='#ffd9a0';ctx.font='700 19px system-ui';ctx.fillText(foe.name,724,362);
+  bar(624,372,200,20,Math.max(0,foe.hp)/foe.maxHp,'#e2603f',Math.max(0,foe.hp)+' / '+foe.maxHp+' HP');
+  rr(644,150,160,44,10);ctx.fillStyle='#2a1420';ctx.fill();ctx.strokeStyle='#e2603f';ctx.lineWidth=2;ctx.stroke();
+  ctx.fillStyle='#ffb0a0';ctx.font='700 16px system-ui';
+  ctx.fillText('⚔ Intent: '+foe.intent+' dmg',724,178);
+  if(foe.vuln>0||foe.weak>0){ctx.fillStyle='#c9a0ff';ctx.font='600 14px system-ui';
+    ctx.fillText((foe.vuln>0?'🎯 vulnerable ':'')+(foe.weak>0?'💧 weakened':''),724,418);}
+  // energy + piles + log
+  for(let i=0;i<3;i++){ctx.beginPath();ctx.arc(56+i*40,150,16,0,7);
+    ctx.fillStyle=i<energy?'#ffb347':'#26304f';ctx.fill();ctx.strokeStyle='#8a5a10';ctx.stroke();}
+  ctx.fillStyle='#ffd9a0';ctx.font='700 15px system-ui';ctx.textAlign='left';
+  ctx.fillText('Energy '+energy,36,192);
+  ctx.fillStyle='#93a4c8';ctx.font='600 14px system-ui';
+  ctx.fillText('Draw '+drawPile.length+' · Discard '+discard.length,36,220);
+  log.forEach((l,i)=>{ctx.globalAlpha=1-i*.22;ctx.fillText(l,36,252+i*22);});ctx.globalAlpha=1;
+  // end turn
+  rr(856,352,132,52,12);ctx.fillStyle='#e2603f';ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='800 18px system-ui';ctx.textAlign='center';ctx.fillText('END TURN ⏭',922,385);
+  ctx.fillStyle='#93a4c8';ctx.font='500 13px system-ui';ctx.fillText('Space',922,422);
+  if(screen==='reward'){ctx.fillStyle='rgba(4,6,12,.78)';ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#ffd9a0';ctx.font='800 40px system-ui';ctx.textAlign='center';
+    ctx.fillText('VICTORY — DRAFT A CARD',W/2,180);
+    ctx.fillStyle='#c9d6f5';ctx.font='500 18px system-ui';
+    ctx.fillText('Click a card (or press 1–3). You also heal 4 HP. Deck: '+deck.length+' cards.',W/2,216);
+    reward.forEach((id,i)=>{const r=rewardRect(i);drawCard(r.x,r.y,r.w,r.h,id,false,false);});
+    return;}
+  hand.forEach((id,i)=>{const r=cardRect(i);
+    drawCard(r.x,r.y,r.w,r.h,id,i===hover,CARDS[id].cost>energy);
+    ctx.fillStyle='#93a4c8';ctx.font='700 13px system-ui';ctx.textAlign='center';
+    ctx.fillText('['+(i+1)+']',r.x+r.w/2,r.y+r.h+18);});
+  floats=floats.filter(f=>f.t<1);
+  for(const f of floats){f.t+=.016;ctx.globalAlpha=1-f.t;ctx.fillStyle=f.col;
+    ctx.font='800 30px system-ui';ctx.textAlign='center';ctx.fillText(f.text,f.x,f.y-f.t*56);}
+  ctx.globalAlpha=1;}
+function frame(now){draw(now);requestAnimationFrame(frame);}
+// ---------- screenshot scenes (?shot=start|play|end&seed=1) ----------
+const shot=params.get('shot');
+if(shot==='play'||shot==='end'){newRun();
+  if(shot==='play'){playCard(hand.findIndex(id=>CARDS[id].cost<=energy&&CARDS[id].type==='Attack'));
+    const gi=hand.findIndex(id=>id==='guard');if(gi>=0&&energy>=1)playCard(gi);
+    foe.hp=Math.round(foe.maxHp*.55);hp=47;gold=36;}
+  else{for(let i=0;i<FOES.length;i++){foe.hp=0;winFight();if(screen==='reward')takeReward(0);}
+    hp=23;gold=214;}}
+requestAnimationFrame(frame);
+</script></body></html>
